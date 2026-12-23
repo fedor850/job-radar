@@ -5,6 +5,7 @@ All notable changes to this project are documented here. The format follows
 
 ## 1.4.0
 
+- Fixed: the failing-company-sites alert crashed the health job, so the API budget warning after it could be lost.
 - `ai.skip_backlog_without_credit`: ads that appear while the API balance is empty are skipped for good, so a top-up is spent only on new ads. A spend-limit error is treated like an empty balance.
 - `tracker.followup_reminders` switches the Telegram follow-up reminders off; the weekly report counts sent follow-ups.
 

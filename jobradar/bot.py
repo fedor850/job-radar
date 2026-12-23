@@ -799,12 +799,12 @@ class JobRadar:
             lines = [f"• <b>{esc(bad[k].get('company') or k)}</b> ({esc(k)}): "
                      f"<code>{esc(clip(bad[k].get('last_error') or '', 110))}</code>" for k in fresh[:12]]
             more = f"\n…and {len(fresh) - 12} more" if len(fresh) > 12 else ""
-            await self.text("⚠️ These company career sites have not answered for hours — their new jobs are not "
+            await self.notifier.text("⚠️ These company career sites have not answered for hours — their new jobs are not "
                             "reaching you:\n" + "\n".join(lines) + more +
                             "\nI keep trying. If the address changed, fix it in config.yaml (sources.boards) or tell Claude.")
         back = sorted(known - set(bad))
         if back and known:
-            await self.text("✅ Company sites working again: " + ", ".join(esc(k) for k in back[:15]), silent=True)
+            await self.notifier.text("✅ Company sites working again: " + ", ".join(esc(k) for k in back[:15]), silent=True)
         if set(bad) != known:
             self.db.kv_set("boards_alerted", sorted(bad))
 
