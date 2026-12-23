@@ -770,8 +770,9 @@ class JobRadar:
             pass
         due = self.tracker.due_followups()
         log.info("scheduled: follow-ups — %d due", len(due))
-        for app in due:
-            await self.send_followup_reminder(app)
+        if self.settings.get("tracker.followup_reminders", True):
+            for app in due:
+                await self.send_followup_reminder(app)
         # auto-close very old silent applications
         for app in self.db.applications({"applied", "confirmed"}):
             applied = parse_iso(app.get("applied_at"))
@@ -780,7 +781,12 @@ class JobRadar:
 
     async def job_weekly(self, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         log.info("scheduled: weekly report")
-        await self.notifier.text("🗓 " + self.report_text(7))
+        text = "🗓 " + self.report_text(7)
+        if self.sheets.enabled:
+            res = await self.sheets.safe("count_followups", {"days": 7})
+            if isinstance(res, dict) and "sent" in res:
+                text += f"\n✉️ Follow-ups sent: <b>{int(res['sent'])}</b>"
+        await self.notifier.text(text)
 
     async def check_boards(self) -> None:
         """Company career sites are polled in bulk, so one dead site never raised an alarm: its jobs just stopped

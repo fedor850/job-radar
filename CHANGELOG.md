@@ -3,6 +3,11 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 1.4.0
+
+- `ai.skip_backlog_without_credit`: ads that appear while the API balance is empty are skipped for good, so a top-up is spent only on new ads. A spend-limit error is treated like an empty balance.
+- `tracker.followup_reminders` switches the Telegram follow-up reminders off; the weekly report counts sent follow-ups.
+
 ## 1.1.6 — 2026-11-04
 - Morning digest (08:15, `digest.*` in config): jobs cut ONLY by the German-ad / full-time filters but rated `digest.min_score`+ (default 60) by the AI without the stop factor. The pre-cap score is stored as `analysis._raw_score`.
 

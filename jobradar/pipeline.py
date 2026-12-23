@@ -42,6 +42,10 @@ class AIUnavailable(RuntimeError):
     pass
 
 
+class AIOutOfCredit(AIUnavailable):
+    """The API refuses because the money / spend limit is used up."""
+
+
 # triage rejects only on evidence found in the title (ai.triage_verdict); everything else goes to full scoring,
 # where every blocker needs a verbatim quote (ai.verify_blockers)
 
@@ -306,6 +310,13 @@ class Pipeline:
                        backfill: bool = False) -> str:
         try:
             return await self._evaluate(job_id, raw, source_name, silent, backfill)
+        except AIOutOfCredit as e:
+            if self.settings.get("ai.skip_backlog_without_credit", False):
+                # final: never scored later, so a top-up is not spent on the backlog
+                self.db.update_job(job_id, stage="skipped_no_credit", reason="no API credit when the ad appeared")
+                return "skipped"
+            self.db.update_job(job_id, stage="error", reason=f"AI: {e}"[:300])
+            return "error"
         except AIUnavailable as e:  # "AI:" prefix → retried until the API is back (not limited by attempts)
             self.db.update_job(job_id, stage="error", reason=f"AI: {e}"[:300])
             return "error"
@@ -537,10 +548,13 @@ class Pipeline:
             return res
         except anthropic.BadRequestError as e:
             msg = str(e)
-            if "credit balance" in msg.lower() or "billing" in msg.lower():
+            if any(k in msg.lower() for k in ("credit balance", "billing", "usage limit")):
+                after = ("Ads that appear until then are skipped for good; after the top-up I score only new ones."
+                         if self.settings.get("ai.skip_backlog_without_credit", False)
+                         else "I'll score the missed jobs automatically afterwards.")
                 await self._ai_alert("💳 The Claude API balance is used up — new jobs are not being scored. "
-                                     "Top up: platform.claude.com → Settings → Billing. "
-                                     "I'll score the missed jobs automatically afterwards.")
+                                     f"Top up: platform.claude.com → Settings → Billing. {after}")
+                raise AIOutOfCredit(msg) from e
             raise AIUnavailable(msg) from e
         except anthropic.AuthenticationError as e:
             await self._ai_alert("🔑 The Claude API key does not work (wrong or deleted). A new key is needed.")

@@ -33,6 +33,7 @@ general:
   keep_text_days: 60         # text of unsent ads older than 60 days is deleted (the row stays for duplicate detection)
 
 ai:
+  skip_backlog_without_credit: false  # true: ads seen while the API balance is empty are never scored later
   triage: true               # cheap pre-filter on the title
   triage_model: claude-haiku-5-5
   score_model: claude-haiku-5-5
