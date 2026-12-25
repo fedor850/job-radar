@@ -12,6 +12,8 @@ class Source:
     name: str = "base"
     #: label shown to the user, e.g. "LinkedIn"
     label: str = "base"
+    #: False → never polled: its jobs come from another channel (e-mail alerts)
+    polled: bool = True
 
     def __init__(self, settings: Any, params: dict | None = None):
         self.settings = settings

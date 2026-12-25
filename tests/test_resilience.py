@@ -437,3 +437,27 @@ def test_slow_boards_do_not_hold_up_the_others(tmp_path, monkeypatch):
     src._slow[0].result(5)
     src.fetch()
     assert all(b["last_ok"] for b in db.boards())
+
+
+def test_derstandard_alert_mail():
+    from jobradar.alerts import derstandard_jobs, parse_derstandard
+
+    a, b = "11111111-2222-3333-4444-555555555555", "99999999-2222-3333-4444-555555555555"
+    html = f"""<table><tr><td>
+      <table><tr><td><a href="https://jobs.derstandard.at/jobsuche/detail/{a}?utm=x">Marketing Intern (m/w/d)</a></td></tr>
+      <tr><td>Acme GmbH</td></tr><tr><td>1010 Wien</td></tr></table>
+      <table><tr><td>Junior Analyst</td></tr><tr><td>Beta AG</td></tr><tr><td>Wien</td></tr>
+      <tr><td><a href="https://x.awstrack.me/L0/abc">Zum Job</a></td></tr></table>
+      <a href="https://cfssdsj.searchagent.marketplaces.derstandard.at/subscription?action=delete&id=1">Suchagent löschen</a>
+    </td></tr></table>"""
+    opened = []
+
+    def resolve(u):
+        opened.append(u)
+        return f"https://jobs.derstandard.at/jobsuche/detail/{b}"
+
+    jobs = parse_derstandard(html, resolve)
+    assert [(j["title"], j["company"], j["location"]) for j in jobs] == [
+        ("Marketing Intern (m/w/d)", "Acme GmbH", "1010 Wien"), ("Junior Analyst", "Beta AG", "Wien")]
+    assert opened == ["https://x.awstrack.me/L0/abc"]  # the unsubscribe link is never opened
+    assert derstandard_jobs({"html": ""}) == []

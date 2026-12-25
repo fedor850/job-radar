@@ -26,7 +26,7 @@ ATS_SENDERS = re.compile(
     r"phenom|eightfold|jobvite|bamboohr|recruiterbox|hrworks|talention)",
     re.I,
 )
-ALERT_SENDERS = re.compile(r"jobalerts-noreply@linkedin\.com|jobs-listings@linkedin\.com", re.I)
+ALERT_SENDERS = re.compile(r"jobalerts-noreply@linkedin\.com|jobs-listings@linkedin\.com|@marketplaces\.derstandard\.at", re.I)
 NOISE = re.compile(r"(newsletter|unsubscribe from this newsletter|webinar|sale|% off|rabatt)", re.I)
 
 KIND_EMOJI = {

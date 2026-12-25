@@ -13,6 +13,7 @@ from .. import http
 from ..models import RawJob
 from ..util import html_to_text, parse_relative_age
 from .base import Source
+from .original import find_original
 
 BASE = "https://jobs.derstandard.at"
 HDR = {"Accept": "text/html", "Accept-Language": "de-AT,de;q=0.9,en;q=0.8"}
@@ -25,6 +26,15 @@ _UUID = re.compile(r"/detail/([0-9a-f\-]{36})")
 class DerStandardSource(Source):
     name = "derstandard"
     label = "DER STANDARD Jobs"
+
+    def __init__(self, settings, params=None, db=None):
+        super().__init__(settings, params)
+        self.db = db
+
+    @property
+    def polled(self) -> bool:
+        """`alerts_only`: the site is not polled, jobs arrive from its e-mail alerts (see alerts.py)."""
+        return not self.params.get("alerts_only")
 
     def _cards(self, url: str, out: dict[str, RawJob]) -> int:
         try:
@@ -72,7 +82,30 @@ class DerStandardSource(Source):
             self._cards(f"{BASE}/p/ls/{loc}/{kw}", out)
         return self.finish(list(out.values()))
 
+    def _from_original(self, job: RawJob) -> RawJob:
+        """The site's job pages are closed to servers: read the same ad where the employer published it."""
+        job.needs_detail = False
+        try:
+            orig = find_original(self.db, job.company, job.title)
+        except Exception as e:  # noqa: BLE001
+            self.log.info("original lookup failed for %s: %s", job.title, e)
+            orig = None
+        if orig and len(orig.get("description") or "") > len(job.description) + 200:
+            job.meta["snippet"] = job.description[:600]
+            job.description = orig["description"][:15000]
+            job.meta["full_text_from"] = orig.get("via") or orig.get("url") or "original"
+            for k in ("employment_type", "salary"):
+                if orig.get(k) and not job.meta.get(k):
+                    job.meta[k] = orig[k]
+            if orig.get("url") and not job.apply_url:
+                job.apply_url = orig["url"]
+        else:
+            job.meta["snippet_only"] = True
+        return job
+
     def fetch_detail(self, job: RawJob) -> RawJob:
+        if not self.polled:
+            return self._from_original(job)
         r = http.get(job.url, headers=HDR, ok=(200, 404, 410))
         if r.status_code != 200:
             job.meta["drop"] = True

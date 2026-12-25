@@ -54,7 +54,8 @@ log = logging.getLogger("jobradar.bot")
 NO_PREVIEW = LinkPreviewOptions(is_disabled=True)
 SOURCE_NAMES = {"linkedin": "LinkedIn", "indeed": "Indeed", "karriere": "karriere.at", "zbp": "WU ZBP",
                 "jobsat": "jobs.at", "willhaben": "willhaben Jobs", "derstandard": "DER STANDARD Jobs", "jooble": "Jooble", "careerjet": "Careerjet", "gmail": "Mail (Gmail)",
-                "boards": "Company sites", "remotejobs": "Remote job boards", "linkedin_alerts": "LinkedIn Job Alerts (mail)"}
+                "boards": "Company sites", "remotejobs": "Remote job boards", "linkedin_alerts": "LinkedIn Job Alerts (mail)",
+                "derstandard_alerts": "DER STANDARD alerts (mail)"}
 
 
 # ====================================================================== notifier
@@ -224,7 +225,7 @@ class JobRadar:
         for name, cls in defs.items():
             params = s.get(f"sources.{name}", {}) or {}
             if params.get("enabled", True):
-                out[name] = cls(s, params, db=self.db) if name in ("jooble", "careerjet") else cls(s, params)
+                out[name] = cls(s, params, db=self.db) if name in ("jooble", "careerjet", "derstandard") else cls(s, params)
         for site in s.get("sources.sites", []) or []:
             if isinstance(site, dict) and site.get("enabled", True) and site.get("name"):
                 out[site["name"]] = SiteSource(s, site, db=self.db)
@@ -496,7 +497,7 @@ class JobRadar:
                                  f"This takes 5–15 minutes; then I'll send the best ones (silently).")
         try:
             self.settings.cfg.setdefault("general", {})["backfill_days"] = days
-            for name in self.sources:
+            for name in (n for n, s in self.sources.items() if s.polled):
                 await self.pipeline.run_source(name, backfill=True)
             await self.send_more(int(self.settings.get("general.backfill_batch", 25)), first=True)
         finally:
@@ -721,7 +722,7 @@ class JobRadar:
 
     async def job_alerts(self, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         """Secondary LinkedIn channel: jobs from LinkedIn Job Alert e-mails (see alerts.py — no double sends)."""
-        from .alerts import alert_jobs
+        from .alerts import alert_jobs, derstandard_jobs, is_derstandard, is_ds_service_mail
         from .sheets import SheetsError
         since = int(self.db.kv_get("alerts_since", 0) or 0) or int(datetime.now(timezone.utc).timestamp()) - 2 * 86400
         try:
@@ -740,13 +741,35 @@ class JobRadar:
             log.warning("job alerts failed: %s", e)
             return
         fresh = [e for e in (emails or []) if not self.db.email_seen("alert:" + e["id"])]
-        raws = alert_jobs(fresh)
+        raws = alert_jobs([e for e in fresh if not is_derstandard(e)])
         res = await self.pipeline.run_raws("linkedin", raws) if raws else {"new": 0, "sent": 0}
+        ds_raws, unread = [], []
+        for e in (x for x in fresh if is_derstandard(x) and not is_ds_service_mail(x)):
+            jobs = await asyncio.to_thread(derstandard_jobs, e)
+            if jobs:
+                ds_raws += jobs
+            else:
+                unread.append(e)  # not understood → keep it unread for the bot, nothing gets lost
+        if ds_raws:
+            unique = list({r.uid: r for r in ds_raws}.values())
+            ds = await self.pipeline.run_raws("derstandard", unique)
+            log.info("DER STANDARD alert: %d jobs, %d new, %d sent", len(unique), ds["new"], ds["sent"])
+        skip = {e["id"] for e in unread}
+        fresh = [e for e in fresh if e["id"] not in skip]
+        if unread:
+            log.warning("DER STANDARD alert not understood: %s", unread[0].get("subject"))
+            h = self.db.health_run("derstandard_alerts", False, error="no job found in the alert e-mail")
+            await self.notifier.source_health("derstandard_alerts", h)
+        elif ds_raws:
+            self.db.health_run("derstandard_alerts", True, items=len(ds_raws))
         for e in fresh:
             self.db.save_email("alert:" + e["id"], thread_id=e.get("thread_id"), received=e.get("date"),
                                sender=e.get("from"), subject=e.get("subject"), kind="job_alert")
         if emails:
-            self.db.kv_set("alerts_since", max(int(x.get("epoch", 0)) for x in emails))
+            newest = max(int(x.get("epoch", 0)) for x in emails)
+            if unread:
+                newest = min(newest, min(int(x.get("epoch", 0)) for x in unread) - 1)
+            self.db.kv_set("alerts_since", newest)
         if not self.db.kv_get("alerts_connected"):
             self.db.kv_set("alerts_connected", True)
             await self.notifier.text("✅ Backup channel <b>LinkedIn Job Alerts</b> connected: jobs from LinkedIn alert e-mails "
@@ -817,6 +840,8 @@ class JobRadar:
         now = now_utc()
         health = {h["name"]: h for h in self.db.health_all()}
         for name, src in self.sources.items():
+            if not src.polled:
+                continue
             last = parse_iso((health.get(name) or {}).get("last_run")) or self.started
             last = max(last, self.started)
             limit = max(4 * int(src.interval), 2700)
@@ -959,7 +984,7 @@ class JobRadar:
             if res and res.get("sheet_url"):
                 self.db.kv_set("sheet_url", res["sheet_url"])
         jq = app.job_queue
-        for i, (name, src) in enumerate(self.sources.items()):
+        for i, (name, src) in enumerate((n, s) for n, s in self.sources.items() if s.polled):
             jq.run_repeating(self.job_source, interval=src.interval, first=5 + i * 7 + random.uniform(0, 3),
                              data=name, name=f"source:{name}")
         # every 5 min: a LinkedIn job caught during a throttle pause is opened as soon as the pause ends

@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 1.5.0
+
+- DER STANDARD through its e-mail alerts (`sources.derstandard.alerts_only: true`): the site closes its job pages to
+  servers, so the radar reads the "Suchagent" e-mails and takes the full text from the employer's own posting.
+  Needs the updated `apps_script/Code.gs`.
+
 ## 1.4.1
 
 - WU ZBP: the plain page now carries one job link, which hid the rest of the list; the browser reads it again, declines the cookie banner that covered the pager and walks all pages.

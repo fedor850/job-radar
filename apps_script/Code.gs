@@ -314,22 +314,26 @@ function getEmails_(sinceEpoch, max) {
   return out;
 }
 
-// LinkedIn Job Alert e-mails (any Gmail category: they usually land in "Social"/"Promotions", which getEmails_
+// LinkedIn and DER STANDARD job alert e-mails (any Gmail category: they usually land in "Social"/"Promotions", which getEmails_
 // skips), full plain body — the bot parses the job links itself.
 function getJobAlerts_(sinceEpoch, max) {
   var since = Math.floor(Number(sinceEpoch) || (Date.now() / 1000 - 2 * 86400));
-  var q = 'from:(jobalerts-noreply@linkedin.com OR jobs-listings@linkedin.com) after:' + since;
+  var q = 'from:(jobalerts-noreply@linkedin.com OR jobs-listings@linkedin.com OR no-reply@marketplaces.derstandard.at)' +
+    ' after:' + since;
   var threads = GmailApp.search(q, 0, Math.min(max, 50));
   var out = [];
   threads.forEach(function (t) {
     t.getMessages().forEach(function (m) {
       var d = m.getDate();
       if (d.getTime() / 1000 < since) return;
-      out.push({
+      var item = {
         id: m.getId(), thread_id: t.getId(), date: Utilities.formatDate(d, TZ, "yyyy-MM-dd'T'HH:mm:ssXXX"),
         epoch: Math.floor(d.getTime() / 1000), from: m.getFrom(), subject: m.getSubject(),
         body: (m.getPlainBody() || '').substring(0, 60000)
-      });
+      };
+      // DER STANDARD puts the job links behind the titles, so the bot needs the HTML
+      if (item.from.indexOf('derstandard.at') >= 0) item.html = (m.getBody() || '').substring(0, 200000);
+      out.push(item);
     });
   });
   return out;
