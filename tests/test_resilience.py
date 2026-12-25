@@ -413,6 +413,27 @@ def test_rate_limited_system_is_rotated(tmp_path):
     seen = []
     for _ in range(3):
         picked = [b["key"] for b in src._rotate(db.boards())]
-        assert picked[0] == "x" and len(picked) == 3
-        seen += picked[1:]
+        assert len(picked) == 2
+        seen += picked
     assert set(seen) == {f"t{i}/s" for i in range(5)}
+
+
+def test_slow_boards_do_not_hold_up_the_others(tmp_path, monkeypatch):
+    import threading
+
+    from jobradar.sources import boards as B
+
+    db = DB(tmp_path / "x.sqlite3")
+    db.upsert_board("workday", "a/s", "A", "learned", {})
+    db.upsert_board("lever", "x", "X", "learned", {})
+    gate = threading.Event()
+    monkeypatch.setitem(B.ADAPTERS, "workday", lambda *a: gate.wait(5) and [])
+    monkeypatch.setitem(B.ADAPTERS, "lever", lambda *a: [])
+    src = B.BoardsSource({}, {"kind_per_run": {"workday": 1}}, db)
+    src.fetch()  # returns although the paced board is still waiting
+    ok = {b["key"]: b["last_ok"] for b in db.boards()}
+    assert ok["x"] and not ok["a/s"]
+    gate.set()
+    src._slow[0].result(5)
+    src.fetch()
+    assert all(b["last_ok"] for b in db.boards())

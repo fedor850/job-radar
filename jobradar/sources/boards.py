@@ -662,7 +662,9 @@ class BoardsSource(Source):
         self.last_errors: dict[str, str] = {}
         self._later: dict[int, float] = {}  # board id → not before (after a rate limit)
         self._tried: dict[int, float] = {}  # board id → last attempt (rotation of the rate-limited systems)
+        self._slow: list = []  # requests to those systems still running or not yet collected
 
+    _slow_pool: ThreadPoolExecutor | None = None  # one thread: the paced systems must not hold up the others
     _pool: ThreadPoolExecutor | None = None  # persistent: http.session() is per thread, so a new pool per run
                                              # meant ~140 fresh TLS handshakes every run (≈40% of the bot's CPU)
 
@@ -700,7 +702,7 @@ class BoardsSource(Source):
 
         if BoardsSource._pool is None:
             BoardsSource._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="boards")
-        for b, res, err in BoardsSource._pool.map(run, self._rotate(boards)):
+        for b, res, err in self._results(run, boards, wait=backfill):
             if res == "skip":
                 continue
             if res is None:
@@ -715,11 +717,27 @@ class BoardsSource(Source):
                 jobs.extend(res)
         return jobs
 
+    def _results(self, run, boards: list[dict], wait: bool = False):
+        """Boards of the paced systems (`kind_per_run`) are asked in the background: their answers are collected by
+        whichever run finds them ready, and a new batch starts only when the previous one is done."""
+        limits = self.params.get("kind_per_run") or {}
+        yield from BoardsSource._pool.map(run, [b for b in boards if b["kind"] not in limits])
+        done = [f for f in self._slow if f.done()]
+        self._slow = [f for f in self._slow if f not in done]
+        if not self._slow:
+            if BoardsSource._slow_pool is None:
+                BoardsSource._slow_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="boards-slow")
+            self._slow = [BoardsSource._slow_pool.submit(run, b) for b in self._rotate(boards)]
+        if wait:
+            done, self._slow = done + self._slow, []
+        for f in done:
+            yield f.result()
+
     def _rotate(self, boards: list[dict]) -> list[dict]:
         """`kind_per_run` caps how many boards of one system a run asks: the longest-waiting ones go first, the
-        rest wait for a later run. They are queued last, so their slow, paced requests do not hold up the others."""
+        rest wait for a later run."""
         limits = self.params.get("kind_per_run") or {}
-        out = [b for b in boards if b["kind"] not in limits]
+        out: list[dict] = []
         for kind, limit in limits.items():
             every = (self.params.get("kind_interval_sec") or {}).get(kind) or 0
             now = datetime.now(timezone.utc)
