@@ -88,6 +88,10 @@ CREATE TABLE IF NOT EXISTS usage (
 STAGES_FINAL = ("sent", "below_threshold", "blocked", "triage_reject", "prefiltered_out", "duplicate", "bootstrap")
 
 
+def transient_error(error: str) -> bool:
+    return any(x in error for x in ("HTTP 429", "HTTP 5", "ConnectionError", "Timeout", "ChunkedEncodingError"))
+
+
 class DB:
     def __init__(self, path: Path):
         self.path = path
@@ -263,8 +267,10 @@ class DB:
                          (iso(now_utc()), board_id))
         else:
             self.execute("UPDATE boards SET fails=fails+1, last_error=? WHERE id=?", (error[:300], board_id))
-            # disable learned boards that keep failing (e.g. wrong slug); seeds stay enabled
-            self.execute("UPDATE boards SET enabled=0 WHERE id=? AND origin<>'seed' AND fails>=20", (board_id,))
+            # disable learned boards that keep failing (e.g. wrong slug); seeds stay enabled. A rate limit, a server
+            # error or a network problem says nothing about the board itself: it never disables one.
+            if not transient_error(error):
+                self.execute("UPDATE boards SET enabled=0 WHERE id=? AND origin<>'seed' AND fails>=20", (board_id,))
 
     def failing_boards(self, min_fails: int) -> list[dict]:
         """Enabled company sites that have failed `min_fails` runs in a row (a dead slug, a site that moved, a block)."""

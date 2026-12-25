@@ -388,3 +388,14 @@ def test_failing_boards_query(tmp_path):
     assert [b["key"] for b in db.failing_boards(30)] == ["dead"]
     db.board_result(bid, True)
     assert db.failing_boards(30) == []
+
+
+def test_rate_limits_never_disable_a_learned_board(tmp_path):
+    db = DB(tmp_path / "x.sqlite3")
+    db.upsert_board("workday", "a/b", "A", "learned", {})
+    db.upsert_board("join", "gone", "G", "learned", {})
+    ids = {b["key"]: b["id"] for b in db.boards()}
+    for _ in range(40):
+        db.board_result(ids["a/b"], False, "HttpError: HTTP 429 for https://x")
+        db.board_result(ids["gone"], False, "HttpError: HTTP 404 for https://x")
+    assert [b["key"] for b in db.boards()] == ["a/b"]

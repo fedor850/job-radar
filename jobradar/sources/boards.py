@@ -280,18 +280,18 @@ def smartrecruiters_detail(job: RawJob) -> RawJob:
     return job
 
 
-_WD_LOCK = threading.Lock()
-_WD_LAST = [0.0]
-WD_GAP_SEC = 1.0
+_PACE_LOCKS = {"workday": threading.Lock(), "join": threading.Lock()}
+_PACE_LAST = {"workday": 0.0, "join": 0.0}
+PACE_GAP_SEC = {"workday": 1.5, "join": 0.7}
 
 
-def _wd_pace() -> None:
-    """All Workday tenants share one rate limit for our address: never send their requests in a burst."""
-    with _WD_LOCK:
-        wait = _WD_LAST[0] + WD_GAP_SEC - time.monotonic()
+def pace(kind: str) -> None:
+    """All tenants of one system share one rate limit for our address: never send their requests in a burst."""
+    with _PACE_LOCKS[kind]:
+        wait = _PACE_LAST[kind] + PACE_GAP_SEC[kind] - time.monotonic()
         if wait > 0:
             time.sleep(wait)
-        _WD_LAST[0] = time.monotonic()
+        _PACE_LAST[kind] = time.monotonic()
 
 
 def workday(key: str, params: dict, company: str) -> list[RawJob]:
@@ -299,7 +299,7 @@ def workday(key: str, params: dict, company: str) -> list[RawJob]:
     base = f"https://{host}/wday/cxs/{tenant}/{site}"
     seen: dict[str, RawJob] = {}
     for text in params.get("search_texts") or ["Vienna", "Wien"]:
-        _wd_pace()
+        pace("workday")
         data = http.post_json(f"{base}/jobs", {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": text})
         for j in data.get("jobPostings", []) or []:
             path = j.get("externalPath") or ""
@@ -324,7 +324,7 @@ def workday(key: str, params: dict, company: str) -> list[RawJob]:
 
 
 def workday_detail(job: RawJob) -> RawJob:
-    _wd_pace()
+    pace("workday")
     d = http.get_json(job.meta["wd_detail"]).get("jobPostingInfo", {})
     job.description = html_to_text(d.get("jobDescription", ""))
     locs = [d.get("location") or ""] + list(d.get("additionalLocations") or [])
@@ -643,6 +643,7 @@ class BoardsSource(Source):
         super().__init__(settings, params)
         self.db = db
         self.last_errors: dict[str, str] = {}
+        self._later: dict[int, float] = {}  # board id → not before (after a rate limit)
 
     _pool: ThreadPoolExecutor | None = None  # persistent: http.session() is per thread, so a new pool per run
                                              # meant ~140 fresh TLS handshakes every run (≈40% of the bot's CPU)
@@ -659,6 +660,8 @@ class BoardsSource(Source):
                         or (self.params.get("kind_interval_sec") or {}).get(b["kind"]) or 0)
             last = parse_iso(b.get("last_ok")) if b.get("last_ok") else None
             if every and last and (datetime.now(timezone.utc) - last).total_seconds() < every:
+                return b, "skip", ""
+            if time.monotonic() < self._later.get(b["id"], 0):
                 return b, "skip", ""
             if not fn:
                 return b, None, f"unknown kind {b['kind']}"
@@ -683,6 +686,9 @@ class BoardsSource(Source):
             if res == "skip":
                 continue
             if res is None:
+                if "HTTP 429" in err:  # refused as too frequent: wait a full interval, do not knock again at once
+                    wait = (self.params.get("kind_interval_sec") or {}).get(b["kind"]) or 0
+                    self._later[b["id"]] = time.monotonic() + float(wait)
                 self.db.board_result(b["id"], False, err)
                 self.last_errors[f"{b['kind']}:{b['key']}"] = err
                 log.info("board %s:%s failed: %s", b["kind"], b["key"], err)

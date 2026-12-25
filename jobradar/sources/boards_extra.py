@@ -360,6 +360,8 @@ def join(key: str, params: dict, company: str) -> list[RawJob]:
     out = []
     domain = params.get("domain") or key
     for page in range(1, 9):  # 5 jobs per page
+        from .boards import pace
+        pace("join")
         url = f"https://join.com/companies/{key}" + (f"?page={page}" if page > 1 else "")
         data = _join_page(http.get(url, headers=HDR, timeout=30).text).get("jobs")
         if data is None:
