@@ -282,7 +282,7 @@ def smartrecruiters_detail(job: RawJob) -> RawJob:
 
 _PACE_LOCKS = {"workday": threading.Lock(), "join": threading.Lock()}
 _PACE_LAST = {"workday": 0.0, "join": 0.0}
-PACE_GAP_SEC = {"workday": 1.5, "join": 0.7}
+PACE_GAP_SEC = {"workday": 10.0, "join": 0.7}
 
 
 def pace(kind: str) -> None:
@@ -294,13 +294,24 @@ def pace(kind: str) -> None:
         _PACE_LAST[kind] = time.monotonic()
 
 
+def _wd(call, tries: int = 2):
+    """One paced Workday request; a 429 is repeated after another full gap (never at once)."""
+    for n in range(tries):
+        pace("workday")
+        try:
+            return call()
+        except http.HttpError as e:
+            if e.status != 429 or n == tries - 1:
+                raise
+
+
 def workday(key: str, params: dict, company: str) -> list[RawJob]:
     host, tenant, site = params["host"], params["tenant"], params["site"]
     base = f"https://{host}/wday/cxs/{tenant}/{site}"
     seen: dict[str, RawJob] = {}
     for text in params.get("search_texts") or ["Vienna", "Wien"]:
-        pace("workday")
-        data = http.post_json(f"{base}/jobs", {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": text})
+        query = {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": text}
+        data = _wd(lambda q=query: http.post_json(f"{base}/jobs", q, retry_429=0))
         for j in data.get("jobPostings", []) or []:
             path = j.get("externalPath") or ""
             if not path or path in seen:
@@ -324,8 +335,7 @@ def workday(key: str, params: dict, company: str) -> list[RawJob]:
 
 
 def workday_detail(job: RawJob) -> RawJob:
-    pace("workday")
-    d = http.get_json(job.meta["wd_detail"]).get("jobPostingInfo", {})
+    d = _wd(lambda: http.get_json(job.meta["wd_detail"], retry_429=0), tries=3).get("jobPostingInfo", {})
     job.description = html_to_text(d.get("jobDescription", ""))
     locs = [d.get("location") or ""] + list(d.get("additionalLocations") or [])
     job.location = " / ".join(x for x in locs if x) or job.location
@@ -644,6 +654,7 @@ class BoardsSource(Source):
         self.db = db
         self.last_errors: dict[str, str] = {}
         self._later: dict[int, float] = {}  # board id → not before (after a rate limit)
+        self._tried: dict[int, float] = {}  # board id → last attempt (rotation of the rate-limited systems)
 
     _pool: ThreadPoolExecutor | None = None  # persistent: http.session() is per thread, so a new pool per run
                                              # meant ~140 fresh TLS handshakes every run (≈40% of the bot's CPU)
@@ -682,11 +693,11 @@ class BoardsSource(Source):
 
         if BoardsSource._pool is None:
             BoardsSource._pool = ThreadPoolExecutor(max_workers=workers, thread_name_prefix="boards")
-        for b, res, err in BoardsSource._pool.map(run, boards):
+        for b, res, err in BoardsSource._pool.map(run, self._rotate(boards)):
             if res == "skip":
                 continue
             if res is None:
-                if "HTTP 429" in err:  # refused as too frequent: wait a full interval, do not knock again at once
+                if "HTTP 429" in err and b["kind"] not in (self.params.get("kind_per_run") or {}):  # refused as too frequent: wait a full interval, do not knock again at once
                     wait = (self.params.get("kind_interval_sec") or {}).get(b["kind"]) or 0
                     self._later[b["id"]] = time.monotonic() + float(wait)
                 self.db.board_result(b["id"], False, err)
@@ -696,6 +707,22 @@ class BoardsSource(Source):
                 self.db.board_result(b["id"], True)
                 jobs.extend(res)
         return jobs
+
+    def _rotate(self, boards: list[dict]) -> list[dict]:
+        """`kind_per_run` caps how many boards of one system a run asks: the longest-waiting ones go first, the
+        rest wait for a later run. They are queued last, so their slow, paced requests do not hold up the others."""
+        limits = self.params.get("kind_per_run") or {}
+        out = [b for b in boards if b["kind"] not in limits]
+        for kind, limit in limits.items():
+            every = (self.params.get("kind_interval_sec") or {}).get(kind) or 0
+            now = datetime.now(timezone.utc)
+            due = [b for b in boards if b["kind"] == kind
+                   and not (b.get("last_ok") and (now - parse_iso(b["last_ok"])).total_seconds() < every)]
+            due.sort(key=lambda b: (self._tried.get(b["id"], 0.0), b.get("last_ok") or ""))
+            for b in due[: int(limit)]:
+                self._tried[b["id"]] = time.monotonic()
+                out.append(b)
+        return out
 
     def fetch_detail(self, job: RawJob) -> RawJob:
         fn = DETAILS.get(job.meta.get("board_kind", ""))

@@ -276,6 +276,7 @@ sources:
       link: '(?P<url>https://jobs\.wu\.ac\.at/[^"\s]+-j(?P<id>\d+)\.html)'
   boards:
     kind_interval_sec: {workday: 3600, join: 1800}  # Workday refuses (429) frequent polling from one address
+    kind_per_run: {workday: 6}   # …so ask only a few of its boards per run, the longest-waiting first
     enabled: true
     interval_sec: 360        # ~140 company sites every 6 min
     workers: 8

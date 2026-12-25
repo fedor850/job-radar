@@ -399,3 +399,20 @@ def test_rate_limits_never_disable_a_learned_board(tmp_path):
         db.board_result(ids["a/b"], False, "HttpError: HTTP 429 for https://x")
         db.board_result(ids["gone"], False, "HttpError: HTTP 404 for https://x")
     assert [b["key"] for b in db.boards()] == ["a/b"]
+
+
+def test_rate_limited_system_is_rotated(tmp_path):
+    from jobradar.sources.boards import BoardsSource
+
+    db = DB(tmp_path / "x.sqlite3")
+    for i in range(5):
+        db.upsert_board("workday", f"t{i}/s", "A", "learned", {})
+    db.upsert_board("lever", "x", "X", "learned", {})
+    src = BoardsSource.__new__(BoardsSource)
+    src.params, src._tried = {"kind_per_run": {"workday": 2}}, {}
+    seen = []
+    for _ in range(3):
+        picked = [b["key"] for b in src._rotate(db.boards())]
+        assert picked[0] == "x" and len(picked) == 3
+        seen += picked[1:]
+    assert set(seen) == {f"t{i}/s" for i in range(5)}
