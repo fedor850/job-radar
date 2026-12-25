@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
+import time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
@@ -278,11 +280,26 @@ def smartrecruiters_detail(job: RawJob) -> RawJob:
     return job
 
 
+_WD_LOCK = threading.Lock()
+_WD_LAST = [0.0]
+WD_GAP_SEC = 1.0
+
+
+def _wd_pace() -> None:
+    """All Workday tenants share one rate limit for our address: never send their requests in a burst."""
+    with _WD_LOCK:
+        wait = _WD_LAST[0] + WD_GAP_SEC - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+        _WD_LAST[0] = time.monotonic()
+
+
 def workday(key: str, params: dict, company: str) -> list[RawJob]:
     host, tenant, site = params["host"], params["tenant"], params["site"]
     base = f"https://{host}/wday/cxs/{tenant}/{site}"
     seen: dict[str, RawJob] = {}
     for text in params.get("search_texts") or ["Vienna", "Wien"]:
+        _wd_pace()
         data = http.post_json(f"{base}/jobs", {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": text})
         for j in data.get("jobPostings", []) or []:
             path = j.get("externalPath") or ""
@@ -307,6 +324,7 @@ def workday(key: str, params: dict, company: str) -> list[RawJob]:
 
 
 def workday_detail(job: RawJob) -> RawJob:
+    _wd_pace()
     d = http.get_json(job.meta["wd_detail"]).get("jobPostingInfo", {})
     job.description = html_to_text(d.get("jobDescription", ""))
     locs = [d.get("location") or ""] + list(d.get("additionalLocations") or [])
@@ -637,7 +655,8 @@ class BoardsSource(Source):
         def run(b: dict) -> tuple[dict, list[RawJob] | str | None, str]:
             fn = ADAPTERS.get(b["kind"])
             # slow / heavy portals (e.g. the UN API: ~5 requests per poll) are polled less often
-            every = int((b.get("params") or {}).get("min_interval_sec") or 0)
+            every = int((b.get("params") or {}).get("min_interval_sec")
+                        or (self.params.get("kind_interval_sec") or {}).get(b["kind"]) or 0)
             last = parse_iso(b.get("last_ok")) if b.get("last_ok") else None
             if every and last and (datetime.now(timezone.utc) - last).total_seconds() < every:
                 return b, "skip", ""

@@ -29,7 +29,8 @@ class ZbpSource(Source):
             self._parse(r.text, out)
         except Exception as e:  # noqa: BLE001 - the browser below can still read the list
             self.note_error(e, "plain list page")
-        if not out and self.params.get("browser", True):
+        # the plain page may carry one "featured" job link, so "not empty" does not mean we got the list
+        if len(out) < int(self.params.get("browser_below", 10)) and self.params.get("browser", True):
             # since ~25.10.2026 my.zbp.at renders the job list client-side (Blazor Server): plain HTML has no
             # job links → read the list with headless Chromium (detail pages are still server-rendered)
             pages: list[str] = []
@@ -47,10 +48,31 @@ class ZbpSource(Source):
         return self.finish(list(out.values()))
 
     @staticmethod
-    def _first_link(pg) -> str | None:
-        """href of the first job link, or None while the list is being redrawn (eval_on_selector would raise)."""
-        return pg.evaluate("() => { const e = document.querySelector(\"a[href*='/jobs/detail']\"); "
-                           "return e ? e.href : null; }")
+    def _links_on_page(pg) -> str:
+        """All job links of the list as one string, "" while the list is being redrawn. Comparing only the first
+        link is not enough: a "featured" job stays on top of every page."""
+        return pg.evaluate("() => [...document.querySelectorAll(\"a[href*='/jobs/detail']\")]"
+                           ".map(a => a.href).join(' ')")
+
+    @staticmethod
+    def _wait_for_list(pg) -> None:
+        """A "featured" job is on the page before the list itself ("0 Jobs" while loading): wait for the list."""
+        try:
+            pg.wait_for_function("() => new Set([...document.querySelectorAll(\"a[href*='/jobs/detail']\")]"
+                                 ".map(a => a.href.split('&')[0])).size > 1", timeout=40000)
+            pg.wait_for_timeout(1500)
+        except Exception:  # noqa: BLE001 - really only one job: take what is there
+            return
+
+    @staticmethod
+    def _decline_cookies(pg) -> None:
+        """The cookie banner lies over the pager; choose "only necessary" (Ablehnen)."""
+        try:
+            btn = pg.locator("button:visible", has_text=re.compile(r"^\s*Ablehnen\s*$"))
+            if btn.count():
+                btn.first.click(timeout=3000)
+        except Exception:  # noqa: BLE001 - no banner
+            return
 
     def _browser_pages(self, max_pages: int, pages: list[str]) -> None:
         """Read up to `max_pages` list pages with headless Chromium; pages are appended to `pages` as they are
@@ -66,16 +88,20 @@ class ZbpSource(Source):
                         wait_until="domcontentloaded")
                 for n in range(1, max_pages + 1):
                     pg.wait_for_selector("a[href*='/jobs/detail']", timeout=45000)
+                    if n == 1:
+                        self._decline_cookies(pg)
+                        self._wait_for_list(pg)
                     pages.append(pg.content())
-                    nxt = pg.locator("button", has_text=re.compile(rf"^\s*{n + 1}\s*$"))
+                    nxt = pg.locator("button.page-link", has_text=re.compile(rf"^\s*{n + 1}\s*$"))
                     if nxt.count() == 0:
                         break
-                    first = self._first_link(pg)
+                    first = self._links_on_page(pg)
                     nxt.first.click()
                     for _ in range(30):  # wait (≤ 15 s) until the list actually shows the next page
                         pg.wait_for_timeout(500)
-                        cur = self._first_link(pg)
+                        cur = self._links_on_page(pg)
                         if cur and cur != first:
+                            pg.wait_for_timeout(2000)  # let the rest of the cards arrive
                             break
                     else:
                         break

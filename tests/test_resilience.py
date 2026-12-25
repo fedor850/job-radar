@@ -260,27 +260,21 @@ def test_site_stops_after_five_transient_detail_failures(monkeypatch):
 
 
 # ------------------------------------------------------------------------------------------------ JOIN
-def test_join_company_old_and_new_layout():
-    new = {"props": {"pageProps": {"pageData": {"company": {"id": 34013, "domain": "karrierearchitekten"}}}}}
-    old = {"props": {"pageProps": {"initialState": {"company": {"id": 5, "domain": "acme"}}}}}
-    assert boards_extra._join_company(new)["id"] == 34013
-    assert boards_extra._join_company(old)["id"] == 5
-    assert boards_extra._join_company({"props": {"pageProps": {"locale": "en"}}}) == {}
+def test_join_board_reads_the_embedded_page_data(monkeypatch):
+    def page(n):
+        data = ('{"pageData":{"jobs":{"items":[{"id":%d,"idParam":"%d-sales","title":"Sales Intern","city":'
+                '{"cityName":"Vienna","countryName":"Austria"}}],"pagination":{"pageCount":2}}}}') % (n, n)
+        return Resp(200, f'<script type="application/json" id="island-page-data">{data}</script>')
+
+    monkeypatch.setattr(boards_extra.http, "get", lambda url, **kw: page(2 if "page=2" in url else 1))
+    got = boards_extra.join("acme", {}, "Acme")
+    assert [j.external_id for j in got] == ["1", "2"] and got[0].url == "https://join.com/companies/acme/1-sales"
 
 
-def test_join_board_works_with_the_new_page_layout(monkeypatch):
-    boards_extra._JOIN_IDS.clear()
-    page = ('<script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"pageData":'
-            '{"company":{"id":34013,"domain":"karrierearchitekten"}}}}}</script>')
-    items = {"items": [{"id": 9, "idParam": "9-sales", "title": "Sales Intern", "city": {"cityName": "Wien"},
-                        "country": {"name": "Austria"}, "createdAt": "2026-11-01T10:00:00Z"}],
-             "pagination": {"pageCount": 1}}
-    monkeypatch.setattr(boards_extra.http, "get", lambda url, **kw: Resp(200, page))
-    monkeypatch.setattr(boards_extra.http, "get_json", lambda url, **kw: items)
-    got = boards_extra.join("karrierearchitekten", {}, "Die Karrierearchitekten")
-    assert [j.external_id for j in got] == ["9"] and boards_extra._JOIN_IDS["karrierearchitekten"][0] == 34013
-    monkeypatch.setattr(boards_extra.http, "get", lambda *a, **k: (_ for _ in ()).throw(AssertionError("cached id")))
-    assert boards_extra.join("karrierearchitekten", {}, "x")  # second run does not load the company page again
+def test_join_board_reports_a_changed_layout(monkeypatch):
+    monkeypatch.setattr(boards_extra.http, "get", lambda url, **kw: Resp(200, "<html></html>"))
+    with pytest.raises(RuntimeError):
+        boards_extra.join("acme", {}, "Acme")
 
 
 # ------------------------------------------------------------------------------------------------ ZBP

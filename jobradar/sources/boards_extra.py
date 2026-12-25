@@ -349,54 +349,37 @@ def pinpoint(key: str, params: dict, company: str) -> list[RawJob]:
 
 # ---------------------------------------------------------------- JOIN
 
-_JOIN_IDS: dict[str, tuple] = {}
 
-
-def _join_company(next_data: dict) -> dict:
-    """The company record inside JOIN's page data. The layout changed in autumn 2026 (pageProps.initialState.company →
-    pageProps.pageData.company), so look in every known place before giving up."""
-    pp = (next_data.get("props") or {}).get("pageProps") or {}
-    for path in (("pageData", "company"), ("initialState", "company"), ("company",)):
-        cur = pp
-        for part in path:
-            cur = cur.get(part) if isinstance(cur, dict) else None
-        if isinstance(cur, dict) and cur.get("id"):
-            return cur
-    return {}
+def _join_page(html: str) -> dict:
+    """The data JOIN embeds in a company page (autumn 2026: the old public jobs API answers 404)."""
+    m = re.search(r'<script[^>]*id="island-page-data"[^>]*>(.*?)</script>', html, re.S)
+    return (json.loads(m.group(1)).get("pageData") or {}) if m else {}
 
 
 def join(key: str, params: dict, company: str) -> list[RawJob]:
-    cid = params.get("company_id")
-    domain = params.get("domain") or key
-    if not cid and key in _JOIN_IDS:  # found on an earlier run: saves one 110 KB page per board per run
-        cid, domain = _JOIN_IDS[key]
-    if not cid:
-        r = http.get(f"https://join.com/companies/{key}", headers=HDR, timeout=30)
-        m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', r.text, re.S)
-        comp = _join_company(json.loads(m.group(1))) if m else {}
-        cid, domain = comp.get("id"), comp.get("domain") or key
-        if not cid:
-            raise RuntimeError("join: company id not found")
-        _JOIN_IDS[key] = (cid, domain)
     out = []
-    for page in range(1, 9):  # the public API serves pageSize=5 only
-        d = http.get_json(f"https://join.com/api/public/companies/{cid}/jobs?page={page}&pageSize=5", timeout=30) or {}
-        for it in d.get("items") or []:
+    domain = params.get("domain") or key
+    for page in range(1, 9):  # 5 jobs per page
+        url = f"https://join.com/companies/{key}" + (f"?page={page}" if page > 1 else "")
+        data = _join_page(http.get(url, headers=HDR, timeout=30).text).get("jobs")
+        if data is None:
+            raise RuntimeError("join: page layout changed (no job data)")
+        for it in data.get("items") or []:
             city = it.get("city") or {}
-            loc = " / ".join(x for x in [city.get("cityName") if isinstance(city, dict) else str(city or ""),
-                                         (it.get("country") or {}).get("name") if isinstance(it.get("country"), dict) else ""]
-                             if x)
-            remote = "remote" in json.dumps(it.get("workplaceType") or it.get("remoteType") or "").lower()
+            country = it.get("country") or {}
+            loc = " / ".join(x for x in [city.get("cityName"), city.get("countryName") or country.get("name")] if x)
+            remote = "remote" in json.dumps([it.get("workplaceType"), it.get("remoteType")]).lower()
             if not _keep(loc, "", remote, params):
                 continue
-            url = f"https://join.com/companies/{domain}/{it.get('idParam')}"
+            link = f"https://join.com/companies/{domain}/{it.get('idParam')}"
             out.append(RawJob(source=f"join:{key}", external_id=str(it.get("id") or it.get("idParam")),
-                              title=_txt(it.get("title")), company=company or key, location=loc, url=url, apply_url=url,
-                              posted_at=parse_iso(it.get("createdAt") or ""), needs_detail=True,
-                              meta={"board_kind": "join", "employment_type": json.dumps(it.get("employmentType") or "")[:60]}))
-        if page >= int((d.get("pagination") or {}).get("pageCount") or 0):
+                              title=_txt(it.get("title")), company=company or key, location=loc, url=link,
+                              apply_url=link, posted_at=parse_iso(it.get("createdAt") or ""), needs_detail=True,
+                              meta={"board_kind": "join",
+                                    "employment_type": json.dumps(it.get("employmentType") or "")[:60]}))
+        if page >= int((data.get("pagination") or {}).get("pageCount") or 0):
             break
-        time.sleep(random.uniform(0.4, 1.0))  # JOIN's API rate-limits bursts (pageSize is fixed at 5)
+        time.sleep(random.uniform(0.4, 1.0))
     return out
 
 

@@ -3,6 +3,12 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## 1.4.1
+
+- WU ZBP: the plain page now carries one job link, which hid the rest of the list; the browser reads it again, declines the cookie banner that covered the pager and walks all pages.
+- JOIN: read the job data embedded in the company page (the public jobs API is gone).
+- Workday: requests are spaced and each board is polled less often (`sources.boards.kind_interval_sec`) to stay under the rate limit.
+
 ## 1.4.0
 
 - `health.board_alerts: false` turns off the Telegram messages about failing company career sites.
