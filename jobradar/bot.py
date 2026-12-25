@@ -791,6 +791,8 @@ class JobRadar:
     async def check_boards(self) -> None:
         """Company career sites are polled in bulk, so one dead site never raised an alarm: its jobs just stopped
         arriving. Tell the user once when a site has failed for hours in a row (and again when it works)."""
+        if not self.settings.get("health.board_alerts", True):
+            return  # sites are still polled and failures logged; nothing is sent to Telegram
         need = int(self.settings.get("health.board_alert_fails", 30))  # ≈ 3 h at the 6-min polling interval
         bad = {f"{b['kind']}:{b['key']}": b for b in self.db.failing_boards(need)}
         known = set(self.db.kv_get("boards_alerted", []) or [])
