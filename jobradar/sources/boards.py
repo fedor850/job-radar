@@ -282,7 +282,7 @@ def smartrecruiters_detail(job: RawJob) -> RawJob:
 
 _PACE_LOCKS = {"workday": threading.Lock(), "join": threading.Lock()}
 _PACE_LAST = {"workday": 0.0, "join": 0.0}
-PACE_GAP_SEC = {"workday": 10.0, "join": 0.7}
+PACE_GAP_SEC = {"workday": 8.0, "join": 0.7}
 
 
 def pace(kind: str) -> None:
@@ -294,7 +294,7 @@ def pace(kind: str) -> None:
         _PACE_LAST[kind] = time.monotonic()
 
 
-def _wd(call, tries: int = 2):
+def _wd(call, tries: int = 3):
     """One paced Workday request; a 429 is repeated after another full gap (never at once)."""
     for n in range(tries):
         pace("workday")
@@ -309,9 +309,16 @@ def workday(key: str, params: dict, company: str) -> list[RawJob]:
     host, tenant, site = params["host"], params["tenant"], params["site"]
     base = f"https://{host}/wday/cxs/{tenant}/{site}"
     seen: dict[str, RawJob] = {}
+    answered = 0
     for text in params.get("search_texts") or ["Vienna", "Wien"]:
         query = {"appliedFacets": {}, "limit": 20, "offset": 0, "searchText": text}
-        data = _wd(lambda q=query: http.post_json(f"{base}/jobs", q, retry_429=0))
+        try:
+            data = _wd(lambda q=query: http.post_json(f"{base}/jobs", q, retry_429=0))
+        except http.HttpError as e:
+            if e.status == 429 and answered:  # keep what the first spelling already returned
+                break
+            raise
+        answered += 1
         for j in data.get("jobPostings", []) or []:
             path = j.get("externalPath") or ""
             if not path or path in seen:
@@ -335,7 +342,7 @@ def workday(key: str, params: dict, company: str) -> list[RawJob]:
 
 
 def workday_detail(job: RawJob) -> RawJob:
-    d = _wd(lambda: http.get_json(job.meta["wd_detail"], retry_429=0), tries=3).get("jobPostingInfo", {})
+    d = _wd(lambda: http.get_json(job.meta["wd_detail"], retry_429=0)).get("jobPostingInfo", {})
     job.description = html_to_text(d.get("jobDescription", ""))
     locs = [d.get("location") or ""] + list(d.get("additionalLocations") or [])
     job.location = " / ".join(x for x in locs if x) or job.location
